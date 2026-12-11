@@ -90,6 +90,7 @@ export function stampAndExit(tool, code) {
 }
 
 // ── controls ────────────────────────────────────────────────────────────────
+// blind:off — the controls themselves are not detection logic (scripts/blind.mjs)
 if (process.argv.includes("--self-test")) {
   const saved = process.env.CLAUDE_PROJECT_DIR;
   const box = join(tmpdir(), `receipt-controls-${process.pid}`);
@@ -154,3 +155,4 @@ if (process.argv.includes("--self-test")) {
     : "❌ receipt UNSOUND — its log cannot be trusted as evidence");
   process.exit(bad === 0 ? 0 : 1);
 }
+// blind:on

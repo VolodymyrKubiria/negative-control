@@ -51,3 +51,13 @@ SILENT Bash: cat of a protected file
 
 SILENT empty input
   {"tool_input":{}}
+
+# Added in 0.8.0, after blind.mjs blinded the hook and these stayed green:
+# a git command that names a protected path AND carries a write sign (the git
+# exclusion is the only thing keeping it quiet), and a write that names no
+# protected path at all (the Bash branch must need BOTH conditions).
+SILENT Bash: git diff of a protected file, saved to a patch
+  {"tool_input":{"command":"git diff src/core/Ledger.ts > /tmp/ledger.patch"}}
+
+SILENT Bash: writing an unrelated file
+  {"tool_input":{"command":"echo draft >> notes/today.md"}}

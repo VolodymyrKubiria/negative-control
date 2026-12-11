@@ -43,6 +43,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${NC_CONFIG_DIR:-$HERE/../config}"
 CONF="$CONFIG_DIR/critical-paths.json"
 
+# blind:off — the controls themselves are not detection logic (scripts/blind.mjs)
 # ── controls ────────────────────────────────────────────────────────────────
 # Must run before stdin is read, or --self-test would block waiting for input.
 if [ "${1:-}" = "--self-test" ]; then
@@ -79,11 +80,23 @@ if [ "${1:-}" = "--self-test" ]; then
   [ -z "$(run "$tmp" "$edit_ordinary")" ] \
     || { echo "🔴 ④ ordinary file produced output"; fail=1; }
 
+  # ⑤ The config is found next to the hook when nothing overrides it — the
+  #    lookup every plugin and vendored install relies on. probe always passes
+  #    NC_CONFIG_DIR, so until this control the default path went unwatched:
+  #    blind.mjs broke it and every control stayed green (2026-12-11).
+  mkdir -p "$tmp/install/hooks" "$tmp/install/config"
+  cp "$0" "$tmp/install/hooks/critical-path-guard.sh"
+  cp "$tmp/critical-paths.json" "$tmp/install/config/critical-paths.json"
+  printf '%s' "$edit_protected" | env -u NC_CONFIG_DIR bash "$tmp/install/hooks/critical-path-guard.sh" \
+    | grep -q "attempted change to a protected path" \
+    || { echo "🔴 ⑤ the config next to the hook was not found"; fail=1; }
+
   [ $fail -eq 0 ] \
-    && echo "✅ critical-path-guard — 4/4 controls pass" \
+    && echo "✅ critical-path-guard — 5/5 controls pass" \
     || echo "❌ critical-path-guard UNSOUND — do not trust its silence"
   exit $fail
 fi
+# blind:on
 
 [ -f "$CONF" ] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -104,17 +117,13 @@ if [ -n "$cmd" ] && printf '%s' "$cmd" \
   exit 0
 fi
 
-# Reading commands are excluded only when NOTHING in the command writes.
-#
-# 🔴 An earlier version excluded any command *starting with* cat/grep/ls…, and
-# that amnesty was too broad: `cat <<EOT > protected.ts` is a write that opens
-# with `cat`, so the guard stayed silent on a full file overwrite. Found by this
-# repository's own probe, on its first run, before the hook had ever shipped.
-if [ -n "$cmd" ] \
-   && printf '%s' "$cmd" | grep -qE '^[[:space:]]*(grep|rg|cat|head|tail|less|echo|ls|find|wc)[[:space:]]' 2>/dev/null \
-   && ! printf '%s' "$cmd" | grep -qE "$WRITE_SIGN" 2>/dev/null; then
-  exit 0
-fi
+# No amnesty for "reading" commands. Until 0.8.0 a block here let through any
+# command that opened with cat/grep/ls… and carried no write sign. It could not
+# change one outcome — the Bash branch below needs a write sign too — and
+# blind.mjs showed it: every blinding of that block went unnoticed. Its history
+# is still the lesson: an earlier version excused any command *starting with*
+# cat, so `cat <<EOT > protected.ts`, a full overwrite, passed in silence. Found
+# by this repository's own probe, on its first run, before the hook had shipped.
 
 # Build one ERE from the configured paths. Globs collapse to a coarse substring:
 # a false positive costs a line of text, a miss costs trust.
@@ -151,10 +160,8 @@ reason="$(jq -r '.reason // "This path is protected by critical-path-guard."' "$
 hit=""
 if [ -n "$fp" ] && printf '%s' "$fp" | grep -qE "($names)" 2>/dev/null; then
   hit="$fp"
-fi
-
 # Bash branch: the path must appear AND a positive write-sign must appear.
-if [ -z "$hit" ] && [ -n "$cmd" ] \
+elif [ -n "$cmd" ] \
    && printf '%s' "$cmd" | grep -qE "($names)" 2>/dev/null \
    && printf '%s' "$cmd" | grep -qE "$WRITE_SIGN" 2>/dev/null; then
   hit="bash → $cmd"
@@ -180,4 +187,4 @@ jq -n --arg r "$msg" --arg f "$hit" '{
     permissionDecisionReason: $r,
     additionalContext: $r
   }
-}' 2>/dev/null || exit 0
+}' 2>/dev/null || exit 0  # blind:skip — unreachable: jq -n fails only if jq is broken; a missing jq exits at the top

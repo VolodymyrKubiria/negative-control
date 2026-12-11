@@ -50,6 +50,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${NC_CONFIG_DIR:-$HERE/../config}"
 BOARD="${NC_CLAIMS_FILE:-$CONFIG_DIR/claims.md}"
 
+# blind:off — the controls themselves are not detection logic (scripts/blind.mjs)
 # ── controls ────────────────────────────────────────────────────────────────
 # Must run before stdin is read, or --self-test would block waiting for input.
 if [ "${1:-}" = "--self-test" ]; then
@@ -89,11 +90,28 @@ if [ "${1:-}" = "--self-test" ]; then
   [ -z "$(run "$tmp/held.md" '{"tool_input":{"file_path":"/repo/src/ui/Button.tsx"}}')" ] \
     || { echo "🔴 ④ unclaimed file produced output"; fail=1; }
 
+  # ⑤ Every held row is checked, not only the first: the loop stops on a hit,
+  #    never before one. With one held row nothing could tell the difference,
+  #    and blinding the loop's early exit went unnoticed (blind.mjs, 2026-12-11).
+  printf '| File | Held by | State |\n|---|---|---|\n| `docs/PLAN.md` | other | 🔒 |\n| `src/core/Ledger.ts` | other | 🔒 |\n' > "$tmp/two.md"
+  run "$tmp/two.md" "$edit_claimed" | grep -q "CLAIMED FILE" \
+    || { echo "🔴 ⑤ a claim in the second held row was missed"; fail=1; }
+
+  # ⑥ The board is found next to the hook when nothing overrides it — the
+  #    lookup every plugin and vendored install relies on.
+  mkdir -p "$tmp/install/hooks" "$tmp/install/config"
+  cp "$0" "$tmp/install/hooks/claim-guard.sh"
+  cp "$tmp/held.md" "$tmp/install/config/claims.md"
+  printf '%s' "$edit_claimed" | env -u NC_CONFIG_DIR -u NC_CLAIMS_FILE bash "$tmp/install/hooks/claim-guard.sh" \
+    | grep -q "CLAIMED FILE" \
+    || { echo "🔴 ⑥ the board next to the hook was not found"; fail=1; }
+
   [ $fail -eq 0 ] \
-    && echo "✅ claim-guard — 4/4 controls pass" \
+    && echo "✅ claim-guard — 6/6 controls pass" \
     || echo "❌ claim-guard UNSOUND — do not trust its silence"
   exit $fail
 fi
+# blind:on
 
 [ -f "$BOARD" ] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -146,10 +164,9 @@ while IFS= read -r path; do
 
   if [ -n "$fp" ] && printf '%s' "$fp" | grep -qF "$needle" 2>/dev/null; then
     hit="$path"
-  fi
   # Bash: the path must appear AND a positive write-sign must appear. Listing
   # read-only commands does not help inside a compound command (`cd x; grep y`).
-  if [ -z "$hit" ] && [ -n "$cmd" ] \
+  elif [ -n "$cmd" ] \
      && printf '%s' "$cmd" | grep -qF "$needle" 2>/dev/null \
      && printf '%s' "$cmd" | grep -qE "(sed[[:space:]]+-i|tee[[:space:]]|>>?[[:space:]]*[^[:space:]|]|python3?[[:space:]]|node[[:space:]]|<<[[:space:]]*'?[A-Z]|mv[[:space:]]|cp[[:space:]]|rm[[:space:]])" 2>/dev/null; then
     hit="$path"
@@ -177,4 +194,4 @@ jq -n --arg m "$msg" '{
     hookEventName: "PreToolUse",
     additionalContext: $m
   }
-}' 2>/dev/null || exit 0
+}' 2>/dev/null || exit 0  # blind:skip — unreachable: jq -n fails only if jq is broken; a missing jq exits at the top

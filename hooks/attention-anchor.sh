@@ -46,6 +46,7 @@ ANCHOR_FILE="$CONFIG_DIR/anchor.md"
 FULL_FILE="$CONFIG_DIR/anchor-full.md"
 TRIGGER_FILE="$CONFIG_DIR/anchor.triggers"
 
+# blind:off — the controls themselves are not detection logic (scripts/blind.mjs)
 # ── controls ────────────────────────────────────────────────────────────────
 if [[ "${1:-}" == "--self-test" ]]; then
   fail=0
@@ -90,24 +91,45 @@ if [[ "${1:-}" == "--self-test" ]]; then
   [[ -z "$vac" ]] || { echo "🔴 ⑥ produced output with no config: $vac"; fail=1; }
   rm -rf "$empty"
 
+  # ⑦ A trigger list without the escalation file: the base anchor prints and
+  #    nothing else — not on stdout, not as an error on stderr. Blinding the
+  #    check for that file went unnoticed until this control (blind.mjs,
+  #    2026-12-11).
+  part="$(mktemp -d)"
+  cp "$tmp/anchor.md" "$tmp/anchor.triggers" "$part/"
+  err="$(printf '%s' '{"prompt":"please audit this"}' | NC_CONFIG_DIR="$part" bash "$0" 2>&1 >/dev/null)"
+  outp="$(printf '%s' '{"prompt":"please audit this"}' | NC_CONFIG_DIR="$part" bash "$0" 2>/dev/null)"
+  [[ -z "$err" && "$outp" == "ANCHOR-MARKER base line" ]] \
+    || { echo "🔴 ⑦ a missing escalation file leaked: ${err:-$outp}"; fail=1; }
+  rm -rf "$part"
+
+  # ⑧ The config is found next to the hook when nothing overrides it — the
+  #    lookup every plugin and vendored install relies on.
+  mkdir -p "$tmp/install/hooks" "$tmp/install/config"
+  cp "$0" "$tmp/install/hooks/attention-anchor.sh"
+  cp "$tmp/anchor.md" "$tmp/install/config/anchor.md"
+  dflt="$(printf '%s' '{"prompt":"x"}' | env -u NC_CONFIG_DIR bash "$tmp/install/hooks/attention-anchor.sh")"
+  grep -q "ANCHOR-MARKER" <<<"$dflt" || { echo "🔴 ⑧ the config next to the hook was not found"; fail=1; }
+
   if [[ $fail -eq 0 ]]; then
-    echo "✅ attention-anchor — 6/6 controls pass, hook may be trusted for this run"
+    echo "✅ attention-anchor — 8/8 controls pass, hook may be trusted for this run"
   else
     echo "❌ attention-anchor UNSOUND — do not trust it"
   fi
   exit $fail
 fi
+# blind:on
 
 # ── runtime ─────────────────────────────────────────────────────────────────
 [[ -f "$ANCHOR_FILE" ]] || exit 0
 
-payload="$(cat 2>/dev/null || true)"
+payload="$(cat 2>/dev/null || true)"  # blind:skip — equivalent: reading stdin does not fail in a hook; the fallback only guards a closed stdin
 prompt="$(printf '%s' "$payload" | python3 -c \
   'import sys,json
 try:
     print((json.load(sys.stdin) or {}).get("prompt","") or "")
 except Exception:
-    print("")' 2>/dev/null || printf '')"
+    print("")' 2>/dev/null || printf '')"  # blind:skip — equivalent: without python3 both forms leave the prompt empty
 
 cat "$ANCHOR_FILE"
 

@@ -1,5 +1,161 @@
 # Changelog
 
+## 0.8.0 — 2026-12-11
+
+**Controls you do not have to write by hand — `blind`, `spike` and `gate` — and every tool in
+this repository blinded against its own controls before release.**
+
+### Why
+
+Up to 0.7.1 every control here was written by a person, once. *What this is not* conceded the
+cost: hand-written fixtures rot alongside the code. On 2026-12-11 that stopped being theoretical.
+A documentation repository that already followed the six steps had four checkers with controls,
+and a deliberately blinded copy of each one still passed. One computed its control on a separate
+path from the check it was meant to watch. One ran its self-test only in a mode nobody invoked.
+Two printed their full report even when the control failed. The six steps were right; they had
+been followed by hand, and the hand drifted.
+
+Two needs had no tool at all. A checker that is not code — a person, an LLM agent, a second
+model verifying claims against their sources — has nothing to mutate. And a checker you did not
+write still needs its verdict withheld when its controls fail.
+
+### What changed
+
+- **New: `scripts/blind.mjs`.** Generated blindings for checkers in Ruby, Python, JavaScript or
+  Bash, graded by the checker's own controls in a sandbox copy; survivors are reported with line
+  numbers. It refuses — exit 2, no verdict — when the baseline is red, when the real file would
+  change, or when its masker loses track of strings, regex literals or heredocs. An unparseable
+  mutant is excluded, never counted as caught. Each control run gets a process group and a temp
+  folder of its own, both ended with it, so a hung mutant leaves nothing behind (process groups:
+  Linux and macOS). 36 controls.
+- **New: `scripts/spike.mjs`.** Spike recovery for fact-checking. It extracts labelled claims,
+  plants falsified copies (a number ×2, ×3 or ×0.5 in its own format, a year moved by 2–4) under
+  a sealed key, and scores the checker's verdicts. There is no verdict on the real claims unless
+  all planted claims but one were caught, and none for a checker that contradicts more than half
+  of the real ones. 29 controls.
+- **New: `scripts/gate.sh`.** Wraps any checker: controls first, then floors on what it read,
+  then expected lines. Exit 0, 1 and 2 are kept apart, and a call that checks nothing is refused
+  as decoration. 22 controls.
+- **`probe.sh`** now counts the cases it parsed against the headers in the file and refuses on any
+  difference. Six controls were added, 16 in all, and the `--mutate` verdict is checked as text,
+  not only as an exit code.
+- **`doctor.sh`** gained four controls that run the whole report against throwaway installs:
+  healthy, broken, degraded and without config. Until now its six controls tested two helpers,
+  and nothing tested the report built on them. A stub `claude` is put first on `PATH`, so the
+  self-test never starts a real CLI. Under Git Bash on Windows a file that starts with `#!` stays
+  executable whatever `chmod` says, and the first CI run went red on exactly that: control ⑨ now
+  measures whether the bit can be cleared before it expects a "not executable" warning.
+- **Hooks.** Nothing they guard has changed.
+  - `critical-path-guard` lost a block that could not change any outcome.
+  - In `critical-path-guard` and `claim-guard`, the two branches are now one `if … elif`.
+  - Five self-test controls and three probe cases were added.
+- **Fences.** Every self-test block is fenced `blind:off` / `blind:on`. Eight lines whose blinding
+  cannot change anything observable, because they are equivalent or unreachable, carry `blind:skip`
+  with the reason. A marker counts only as the first word of a comment, and every report counts
+  the lines it left out.
+- **README.** The first screen now leads with the problem and the four tools. Install clones a
+  release tag rather than `main`; `v0.8.0` is the first tag this repository has had.
+- **CI.**
+  - The three new self-tests run on Linux, macOS and Windows.
+  - `blind` runs against `gate`, the three hooks and `receipt` on all three, and against `spike`,
+    `probe` and `doctor` on Linux.
+  - A push to `release/**` runs the full matrix before `main` moves.
+  - On a red build every failing control line becomes an annotation. Like step names, and unlike
+    job logs, annotations can be read from the public API without a token.
+
+### What improved — measured 2026-12-11
+
+| Tool | Blindings | Caught by its own controls, first run | Caught now |
+|---|---:|---:|---:|
+| `blind.mjs` | 396 | not completed — see below | 396 |
+| `spike.mjs` | 137 → 130 | 96 | 130 |
+| `gate.sh` | 57 | 49 | 57 |
+| `attention-anchor` | 9 → 6 | 4 | 6 |
+| `critical-path-guard` | 20 → 14 | 12 | 14 |
+| `claim-guard` | 22 → 20 | 17 | 20 |
+| `probe.sh` | 62 → 63 | 46 | 63 |
+| `doctor.sh` | 36 → 34 | 3 | 34 |
+| `lib/receipt.mjs` | 7 | 7 | 7 |
+
+Counts move because lines were rewritten, or fenced as not being detection logic. What the
+survivors were:
+
+- **`blind` itself.**
+  - It measured a 655-line file as 17 blindable sites and said nothing. Its masker had read a
+    backtick inside a regex literal as the start of a template string and treated most of the
+    file as text.
+  - Later it blinded the words *"if the change is needed"* inside a hook's multi-line message as
+    if they were a condition. Both are fixed: a file the masker cannot follow to its end is now
+    refused.
+  - Blinded against its own controls, the line that ends a malformed call with exit 2 could become
+    exit 0 unnoticed: a typo in a CI step would have read as "every blinding caught". Seven
+    malformed calls are now a control.
+  - Its first full run against itself never finished. A timeout killed only the control's shell,
+    so hung mutants had left their loops running: 255 processes at once, about 14 of 16 cores, a
+    load average near 700. Under that load a slow but working control could time out and count
+    as caught. Each control now runs in a process group of its own that is ended as a whole, and
+    a new control shows that nothing a control starts outlives it.
+  - The first real Ruby checkers it met hung it: `"#{$1}"` sent the masker into an endless loop,
+    and `$'` would have opened a string. Ruby globals are now code, and a masker step that makes no
+    progress ends in a refusal, not a hang.
+  - Blinding it showed three more unwatched lines: walking a tree without git, keeping the target
+    when `--copy` leaves it out, and removing the sandbox afterwards. Each now has a control, and
+    every control run also gets a temp folder of its own, removed after it, so a killed control
+    leaves no files behind either.
+  - The second full run against itself showed that a string could close its fences. A marker
+    counted anywhere on a line, and the label of one of its own controls contained one. 157 lines
+    of controls had been blinded as if they were detection logic, and 24 lines of detection logic
+    went unwatched: the fence parser itself and most of the report for people. A marker now counts
+    only as the first word of a comment.
+  - The same run left 88 blindings uncaught on 57 lines of code. They were in:
+    - the masker and language detection;
+    - the order of sites and sampling;
+    - the report for people;
+    - the grace period before a hung control is killed;
+    - several refusals.
+
+    Twelve new controls cover them. One of them checks the masker's expected output on 58 hard
+    lines in four languages.
+  - A new control found a real defect on its first run. In a git repository reached through a
+    symlink, such as macOS's `/var`, the target was refused as "outside the root", because git
+    names the real path. Paths are now compared by their real location.
+  - A regex literal that starts with `=`, like `/===/`, was read as code, so the operator table
+    blinded its own patterns. It is masked now.
+  - Code that no blinding could reach is gone:
+    - handling for empty matches, which no rule can make;
+    - a duplicate filter that never filtered;
+    - a counter nobody read.
+- **A `spike` control that compared the report with the letter `x`.** It looked the contradicted
+  claim up through a property that did not exist and fell back to `"x"`. Every report contains
+  an `x`.
+- **`gate`.** Eight malformed calls could have exited 0 with nobody noticing.
+- **`probe`.** These lines were unwatched:
+  - the lines that print its `--mutate` verdict — the line this repository's front page shows;
+  - its handling of a case file without a final newline;
+  - `--all` over an empty directory.
+- **`doctor`.** Its whole report was unwatched.
+- **The hooks.**
+  - The default config lookup, the path every install uses, was never exercised.
+  - `claim-guard` never saw a board with two held claims.
+  - No control wrote to an unrelated file.
+  - A ten-line "reading commands" amnesty was unreachable, and it is gone.
+
+### Limits, said out loud
+
+- `blind` knows only the blindings in its table: comparisons, booleans, `&&` / `||`, `!`, whole
+  conditions, recorded findings and exit codes. A checker can go blind in a way the table has no
+  operator for, and that stays unmeasured.
+- A blinding that changes nothing observable, an equivalent mutant, still needs a person to say
+  so with `blind:skip` and a reason. Eight lines here carry one.
+- `spike` plants numbers and years only, so a checker that verifies figures but not wording
+  passes.
+- The `spike` seal is tamper-evidence, not cryptography. Commit or note it before handing out a
+  packet.
+- On Windows a hung control's children can outlive it, and keep files in its temp folder: Windows
+  has no process groups for `blind` to end. On Linux and macOS the whole group is ended.
+- `blind` runs against `spike`, `probe` and `doctor` on Linux only. On the Windows runner `spike`
+  alone would take the better part of an hour.
+
 ## 0.7.1 — 2026-08-22
 
 **The origin figures were re-measured, and the method is now stated.**

@@ -62,6 +62,7 @@ has_placeholder() {
 # dep_present <command> -> exit 0 if runnable
 dep_present() { command -v "$1" >/dev/null 2>&1; }
 
+# blind:off — the controls themselves are not detection logic (scripts/blind.mjs)
 # ── controls ────────────────────────────────────────────────────────────────
 if [[ "${1:-}" == "--self-test" ]]; then
   fail=0
@@ -98,13 +99,104 @@ if [[ "${1:-}" == "--self-test" ]]; then
   dep_present zzz-no-such-command-15082026 \
     && { echo "🔴 ⑥ dep_present claims an invented command exists"; fail=1; }
 
+  # ⑦–⑩ were added in 0.8.0. blind.mjs blinded this script against ①–⑥ and 33
+  # of 36 blindings went unnoticed: those six test the two helpers, and nothing
+  # tested the report built on them. These run the WHOLE report against
+  # throwaway installs. The `claude` they meet is a stub placed first on PATH,
+  # so the self-test never starts a real CLI, on any machine.
+  mkinstall() {
+    local d="$1" h
+    mkdir -p "$d/hooks" "$d/scripts/lib" "$d/config" "$d/bin"
+    cp "$0" "$d/scripts/doctor.sh"
+    for h in attention-anchor critical-path-guard claim-guard; do
+      printf '#!/usr/bin/env bash\nexit 0\n' > "$d/hooks/$h.sh"
+    done
+    printf '#!/usr/bin/env bash\n[ "${1:-}" = "--all" ] && [ -n "${FAKE_PROBE_FAILS:-}" ] && exit 1\nexit 0\n' > "$d/scripts/probe.sh"
+    printf 'process.exit(0)\n' > "$d/scripts/lib/receipt.mjs"
+    chmod +x "$d/hooks/"*.sh "$d/scripts/probe.sh"
+    printf 'adapted anchor\n' > "$d/config/anchor.md"
+    printf '{"reason":"r","paths":["app/billing/Invoice.kt"]}\n' > "$d/config/critical-paths.json"
+    printf '| `app/billing/Invoice.kt` | me | 🔒 |\n' > "$d/config/claims.md"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${FAKE_PLUGIN_LIST:-}"\n' > "$d/bin/claude"
+    chmod +x "$d/bin/claude"
+  }
+  report() { env -u NC_CONFIG_DIR PATH="$1/bin:$PATH" FAKE_PLUGIN_LIST="$2" FAKE_PROBE_FAILS="${3:-}" bash "$1/scripts/doctor.sh" 2>&1; }
+  # The summary must count exactly the lines the report shows.
+  counts_agree() {
+    printf '%s' "$1" | grep -q "passed $(printf '%s\n' "$1" | grep -c '^   ✅') · warnings $(printf '%s\n' "$1" | grep -c '^   🟡') · problems $(printf '%s\n' "$1" | grep -c '^   ❌')"
+  }
+  has() { printf '%s' "$1" | grep -qF "$2"; }
+  # What this machine lacks is a fact about the machine, not about the doctor.
+  missing_bad=0; dep_present jq || missing_bad=1
+  missing_warn=0; dep_present python3 || missing_warn=$((missing_warn+1)); dep_present node || missing_warn=$((missing_warn+1))
+
+  # ⑦ a healthy install: usable, every section green, the counts honest
+  mkinstall "$tmp/ok"
+  out="$(report "$tmp/ok" "negative-control ✔ loaded")"; rc=$?
+  { [[ $rc -eq $missing_bad ]] && counts_agree "$out" && has "$out" "problems $missing_bad" \
+      && has "$out" "warnings $missing_warn" && has "$out" "✅ bash (" \
+      && has "$out" "✅ hooks/claim-guard.sh" && has "$out" "✅ scripts/probe.sh" \
+      && has "$out" "✅ config/claims.md" && has "$out" "✅ config has been adapted" \
+      && has "$out" "✅ probe.sh --all passes" && has "$out" "✅ loads as a plugin"; } \
+    || { echo "🔴 ⑦ a healthy install was not reported as healthy (exit $rc)"; fail=1; }
+  if [[ $missing_bad -eq 0 ]]; then
+    has "$out" "✅ installation is usable" || { echo "🔴 ⑦ verdict line missing"; fail=1; }
+  fi
+  if dep_present node; then
+    has "$out" "✅ receipt.mjs --self-test passes" || { echo "🔴 ⑦ the receipt check did not run although node is here"; fail=1; }
+  fi
+
+  # ⑧ a broken install: each break named, the verdict NOT usable, exit 1
+  mkinstall "$tmp/broken"
+  rm "$tmp/broken/hooks/claim-guard.sh"
+  printf '{"paths":["src/core/Ledger.ts"]}\n' > "$tmp/broken/config/critical-paths.json"
+  out="$(report "$tmp/broken" "$(printf 'negative-control loaded with errors\nERR: duplicate hooks file')" 1)"; rc=$?
+  { [[ $rc -eq 1 ]] && counts_agree "$out" && has "$out" "problems $((4 + missing_bad))" \
+      && has "$out" "❌ hooks/claim-guard.sh missing" \
+      && has "$out" "❌ config still contains the shipped EXAMPLE «src/core/Ledger.ts»" \
+      && has "$out" "❌ probe.sh --all FAILS" && has "$out" "ERR: duplicate hooks file" \
+      && has "$out" "❌ installation is NOT usable" && ! has "$out" "✅ installation is usable"; } \
+    || { echo "🔴 ⑧ a broken install was not reported as broken (exit $rc)"; fail=1; }
+
+  # ⑨ a degraded install: warnings only — named, counted, and still usable.
+  #    Whether this file system can clear an executable bit at all is MEASURED
+  #    first: under Git Bash on Windows a file that starts with #! stays
+  #    executable whatever chmod says, so there the two "not executable"
+  #    warnings cannot occur — and must not be invented either.
+  mkinstall "$tmp/warn"
+  chmod -x "$tmp/warn/hooks/critical-path-guard.sh" "$tmp/warn/scripts/probe.sh"
+  xbit=1; [[ -x "$tmp/warn/scripts/probe.sh" ]] && xbit=0
+  rm "$tmp/warn/config/claims.md"
+  out="$(report "$tmp/warn" "some output this check does not recognise")"; rc=$?
+  if [[ $xbit -eq 1 ]]; then
+    { [[ $rc -eq $missing_bad ]] && counts_agree "$out" && has "$out" "warnings $((4 + missing_warn))" \
+        && has "$out" "🟡 hooks/critical-path-guard.sh is not executable" \
+        && has "$out" "🟡 scripts/probe.sh is not executable" && has "$out" "🟡 config/claims.md missing" \
+        && has "$out" "🟡 could not determine plugin load status"; } \
+      || { echo "🔴 ⑨ a degraded install was not reported as degraded (exit $rc)"; fail=1; }
+  else
+    echo "   ℹ️  ⑨ this file system cannot clear an executable bit: the two \"not executable\" warnings are not expected here"
+    { [[ $rc -eq $missing_bad ]] && counts_agree "$out" && has "$out" "warnings $((2 + missing_warn))" \
+        && ! has "$out" "is not executable" && has "$out" "🟡 config/claims.md missing" \
+        && has "$out" "🟡 could not determine plugin load status"; } \
+      || { echo "🔴 ⑨ a degraded install was not reported as degraded (exit $rc)"; fail=1; }
+  fi
+
+  # ⑩ no config directory at all is a problem, not a warning
+  mkinstall "$tmp/noconf"
+  rm -rf "$tmp/noconf/config"
+  out="$(report "$tmp/noconf" "✔ loaded")"; rc=$?
+  { [[ $rc -eq 1 ]] && has "$out" "❌ no config directory"; } \
+    || { echo "🔴 ⑩ a missing config directory was not reported (exit $rc)"; fail=1; }
+
   if [[ $fail -eq 0 ]]; then
-    echo "✅ doctor — 6/6 controls pass, its report may be trusted"
+    echo "✅ doctor — 10/10 controls pass, its report may be trusted"
   else
     echo "❌ doctor UNSOUND — do not trust its report"
   fi
   exit $fail
 fi
+# blind:on
 
 # ── the actual check ────────────────────────────────────────────────────────
 echo "🩺 negative-control — install check"
@@ -172,7 +264,7 @@ fi
 if dep_present claude; then
   echo
   echo "── plugin loading ──"
-  pl="$(claude --plugin-dir "$ROOT" plugin list 2>&1 || true)"
+  pl="$(claude --plugin-dir "$ROOT" plugin list 2>&1 || true)"  # blind:skip — equivalent: the text is read, the exit status is dropped on purpose
   if printf '%s' "$pl" | grep -q "loaded with errors"; then
     say_bad "the plugin loads WITH ERRORS: $(printf '%s' "$pl" | grep -A1 'loaded with errors' | tail -1 | cut -c1-160)"
   elif printf '%s' "$pl" | grep -q "✔ loaded"; then

@@ -26,7 +26,10 @@ name: controls
 
 on:
   push:
-    branches: [main]
+    # release/** runs the whole matrix BEFORE main moves: a release is pushed to
+    # a branch first, and main is fast-forwarded only to a commit that is green
+    # on all three systems.
+    branches: [main, 'release/**']
   pull_request:
   workflow_dispatch:
 
@@ -75,7 +78,7 @@ jobs:
         run: command -v jq
       - name: dependency gate — python3 (anchor escalation needs it)
         run: command -v python3
-      - name: dependency gate — node (receipt needs it)
+      - name: dependency gate — node (receipt, blind and spike need it)
         run: command -v node
 
       - name: chmod (git may not carry the bit on every platform)
@@ -103,6 +106,17 @@ jobs:
       - name: receipt — controls
         run: node scripts/lib/receipt.mjs --self-test
 
+      # 0.8.0 — the tools that make controls without a hand. Their own controls
+      # first; then, below, blind is turned on the repository itself.
+      - name: gate — controls
+        run: bash scripts/gate.sh --self-test
+
+      - name: blind — controls
+        run: node scripts/blind.mjs --self-test
+
+      - name: spike — controls
+        run: node scripts/spike.mjs --self-test
+
       - name: every hook, paired controls
         run: bash scripts/probe.sh --all
 
@@ -117,5 +131,59 @@ jobs:
           done
           exit $fail
 
+      # Every blinding of these must be caught by their own controls. A survivor
+      # is a line nobody watches, and the build goes red on it: the rule this
+      # repository asks of everyone else, applied to itself.
+      - name: blind × gate — every blinding caught by gate's own controls
+        run: node scripts/blind.mjs --target scripts/gate.sh --control 'bash scripts/gate.sh --self-test'
+
+      - name: blind × hooks — every blinding caught by probe cases + self-test
+        run: |
+          fail=0
+          for h in attention-anchor claim-guard critical-path-guard; do
+            node scripts/blind.mjs --target "hooks/$h.sh" \
+              --control "bash scripts/probe.sh $h && bash hooks/$h.sh --self-test" || fail=1
+          done
+          exit $fail
+
+      # spike has ~130 blindings and its controls start ~45 processes each; on
+      # the Windows runner that is the better part of an hour. It runs in full
+      # on Linux. Not continue-on-error: on the other two it does not run at
+      # all, and this comment is where that is said.
+      - name: blind × spike — every blinding caught (Linux only, see comment)
+        if: matrix.os == 'ubuntu-latest'
+        run: node scripts/blind.mjs --target scripts/spike.mjs --control 'node scripts/spike.mjs --self-test'
+
+      - name: blind × receipt — every blinding caught by its own controls
+        run: node scripts/blind.mjs --target scripts/lib/receipt.mjs --control 'node scripts/lib/receipt.mjs --self-test'
+
+      # probe and doctor are the harness the hooks are judged by. Their own
+      # blinding takes ~5 minutes each, two of probe's by design: a blinded
+      # loop never ends, and the per-mutant limit is what catches it. Same
+      # trade as spike: in full on Linux, said here for the other two.
+      - name: blind × probe and doctor — every blinding caught (Linux only, see comment)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          fail=0
+          node scripts/blind.mjs --target scripts/probe.sh \
+            --control 'bash scripts/probe.sh --self-test && bash scripts/probe.sh --all' || fail=1
+          node scripts/blind.mjs --target scripts/doctor.sh \
+            --control 'bash scripts/doctor.sh --self-test' || fail=1
+          exit $fail
+
       - name: doctor — full report (config examples make one ❌ expected here)
         run: bash scripts/doctor.sh || true
+
+      # Job logs need a token to read; annotations, like step names, do not. On
+      # a red build every failing control line becomes an annotation, so which
+      # control broke — on which system — can be read from the public API alone.
+      - name: on failure — failing controls as annotations (readable without a token)
+        if: failure()
+        run: |
+          for c in "bash scripts/gate.sh --self-test" "node scripts/blind.mjs --self-test" \
+                   "node scripts/spike.mjs --self-test" "node scripts/lib/receipt.mjs --self-test" \
+                   "bash scripts/probe.sh --self-test" "bash scripts/doctor.sh --self-test" \
+                   "bash hooks/attention-anchor.sh --self-test" "bash hooks/claim-guard.sh --self-test" \
+                   "bash hooks/critical-path-guard.sh --self-test" "bash scripts/probe.sh --all"; do
+            eval "$c" 2>&1 | grep -E '🔴|❌' | sed "s|^|::error title=$c::|" || true
+          done

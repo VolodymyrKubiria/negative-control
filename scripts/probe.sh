@@ -59,8 +59,9 @@ ROOT="${NC_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HOOKS="$ROOT/hooks"
 CASES_DIR="$ROOT/probes"
 
-pass=0; fail=0; expect_fired=0; expect_total=0
+pass=0; fail=0; expect_fired=0; expect_total=0; parsed=0
 
+# blind:off — the controls themselves are not detection logic (scripts/blind.mjs)
 # ── controls for the harness itself ─────────────────────────────────────────
 #
 # The instrument that demands controls of every hook had none of its own. It
@@ -194,10 +195,79 @@ C9B
   run_probe zzz-no-such-hook >/dev/null; rc=$?
   [ $rc -eq 2 ] || { echo "🔴 ⑦ a nonexistent hook did not exit 2 (got $rc)"; f=1; }
 
+  # Controls ⑩–⑮ were added in 0.8.0, after blind.mjs blinded this harness
+  # against its own controls and 16 of 62 blindings went unnoticed — among them
+  # the lines that print the --mutate verdict this repository's front page shows.
+
+  # ⑩ every case in the file is run, however it is laid out: blank lines between
+  #    cases, a second body line (ignored: the first one is the input) and no
+  #    newline at the very end. A header the parser cannot read is refused, not
+  #    skipped — a harness that ran fewer cases than the file holds would report
+  #    on cases it never saw.
+  printf 'MUTATE s|TRIP|ZZZZ|\n\nEXPECT one\n  {"tool_input":{"command":"TRIP"}}\n  {"tool_input":{"command":"harmless"}}\n\nSILENT two\n  {"tool_input":{"command":"harmless"}}\n\nEXPECT three\n  {"tool_input":{"command":"TRIP again"}}' \
+    > "$T/probes/fixture.cases"
+  out="$(run_probe fixture)"; rc=$?
+  { [ $rc -eq 0 ] && printf '%s' "$out" | grep -q "passed 3 · failed 0"; } \
+    || { echo "🔴 ⑩ a case file with blank lines and no final newline was not run in full (exit $rc)"; f=1; }
+  printf 'EXPECT\tone\n  {"tool_input":{"command":"TRIP"}}\nEXPECT two\n  {"tool_input":{"command":"TRIP"}}\n' > "$T/probes/fixture.cases"
+  out="$(run_probe fixture)"; rc=$?
+  { [ $rc -eq 2 ] && printf '%s' "$out" | grep -q "parsed 1 of 2"; } \
+    || { echo "🔴 ⑩ a header the parser cannot read was skipped, not refused (exit $rc)"; f=1; }
+
+  # ⑪ MATCH is honoured both ways: an EXPECT whose MATCH text is absent fails
+  #    even though the hook spoke, and a SILENT case without MATCH fails as soon
+  #    as the hook says anything at all.
+  printf 'EXPECT speaks, but not these words\n  {"tool_input":{"command":"TRIP"}}\n  MATCH NOT-IN-THE-OUTPUT\nSILENT must not speak\n  {"tool_input":{"command":"TRIP"}}\n' \
+    > "$T/probes/fixture.cases"
+  out="$(run_probe fixture)"; rc=$?
+  { [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "passed 0 · failed 2"; } \
+    || { echo "🔴 ⑪ a missing MATCH or a noisy SILENT went unreported (exit $rc)"; f=1; }
+
+  # ⑫ the --mutate verdict, read as text and not only as an exit code. A
+  #    decorative EXPECT — one that still fires with the hook blinded — must be
+  #    counted and named; a sound file must be called sound, and only that.
+  printf 'MUTATE s|TRIP|ZZZZ|\nEXPECT blinded by the mutation\n  {"tool_input":{"command":"TRIP"}}\nEXPECT decorative: speaks either way\n  {"tool_input":{"command":"TRIP ZZZZ"}}\n' \
+    > "$T/probes/fixture.cases"
+  out="$(run_probe fixture --mutate)"; rc=$?
+  { [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "sensitivity: 1 of 2" \
+      && printf '%s' "$out" | grep -q "❌ some EXPECT survived" \
+      && ! printf '%s' "$out" | grep -q "✅ every EXPECT went silent"; } \
+    || { echo "🔴 ⑫ a decorative EXPECT was not reported under --mutate (exit $rc)"; f=1; }
+  printf 'MUTATE s|TRIP|ZZZZ|\nEXPECT blinded by the mutation\n  {"tool_input":{"command":"TRIP"}}\n' > "$T/probes/fixture.cases"
+  out="$(run_probe fixture --mutate)"; rc=$?
+  { [ $rc -eq 0 ] && printf '%s' "$out" | grep -q "sensitivity: 0 of 1" \
+      && printf '%s' "$out" | grep -q "✅ every EXPECT went silent" \
+      && ! printf '%s' "$out" | grep -q "❌ some EXPECT survived"; } \
+    || { echo "🔴 ⑫ a sound case file was not called sound under --mutate (exit $rc)"; f=1; }
+
+  # ⑬ a case file without a MUTATE line still runs its ordinary controls; only
+  #    --mutate needs one, and ⑤ covers that refusal.
+  printf 'EXPECT fires\n  {"tool_input":{"command":"TRIP"}}\n' > "$T/probes/fixture.cases"
+  run_probe fixture >/dev/null; rc=$?
+  [ $rc -eq 0 ] || { echo "🔴 ⑬ a case file without MUTATE was refused in ordinary mode (exit $rc)"; f=1; }
+
+  # ⑭ calls that cannot be judged exit 2: no hook name, a hook without a case
+  #    file, and --all over a directory that holds no case file at all.
+  run_probe >/dev/null; rc1=$?
+  cp "$T/hooks/fixture.sh" "$T/hooks/nocases.sh"
+  run_probe nocases >/dev/null; rc2=$?
+  E="$(mktemp -d)"; mkdir -p "$E/hooks" "$E/probes"
+  NC_ROOT="$E" bash "$0" --all >/dev/null 2>&1; rc3=$?
+  rm -rf "$E"
+  [ "$rc1$rc2$rc3" = "222" ] || { echo "🔴 ⑭ an unjudgeable call did not exit 2 (got $rc1 $rc2 $rc3)"; f=1; }
+
+  # ⑮ --all is red when any one hook is red, and only then.
+  printf 'EXPECT fires\n  {"tool_input":{"command":"TRIP"}}\n' > "$T/probes/fixture.cases"
+  printf 'EXPECT cannot be met\n  {"tool_input":{"command":"harmless"}}\n' > "$T/probes/nocases.cases"
+  run_probe --all >/dev/null; rc1=$?
+  rm -f "$T/probes/nocases.cases" "$T/hooks/nocases.sh"
+  run_probe --all >/dev/null; rc2=$?
+  [ "$rc1$rc2" = "10" ] || { echo "🔴 ⑮ --all did not follow its worst hook (got $rc1, then $rc2)"; f=1; }
+
   # The count is READ FROM THE SOURCE, not typed. A hand-maintained "8/8" drifts
   # the first time a control is added — and a tool that ships an unmeasured
   # number has no standing to ask anyone else for measured ones.
-  n="$(grep -cE '^  # [①②③④⑤⑥⑦⑧⑨]' "$0" 2>/dev/null)"
+  n="$(grep -cE '^  # [①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮]' "$0" 2>/dev/null)"
   if [ $f -eq 0 ]; then
     echo "✅ probe — $n/$n controls pass, the harness itself may be trusted"
   else
@@ -205,6 +275,7 @@ C9B
   fi
   exit $f
 fi
+# blind:on
 
 # ── run every case file ─────────────────────────────────────────────────────
 if [ "${1:-}" = "--all" ]; then
@@ -221,7 +292,7 @@ fi
 HOOK_NAME="${1:-}"
 [ -z "$HOOK_NAME" ] && { echo "usage: probe.sh <hook-name> [--mutate] | --all"; exit 2; }
 MUTATE=""
-[ "${2:-}" = "--mutate" ] && MUTATE=1
+[ "${2:-}" = "--mutate" ] && MUTATE=1  # blind:skip — equivalent: MUTATE is read with -n, so any non-empty value means on
 
 HOOK="$HOOKS/$HOOK_NAME.sh"
 CASES="$CASES_DIR/$HOOK_NAME.cases"
@@ -295,7 +366,7 @@ check() { # $1=kind $2=name $3=json $4=match
       if [ "$fired" = 1 ]; then
         echo "   ❌ EXPECT · $2 — still fired though the hook was blinded"; fail=$((fail+1))
       else
-        echo "   ✅ went silent · $2"; pass=$((pass+1))
+        echo "   ✅ went silent · $2"
       fi
     else
       if [ "$fired" = 1 ]; then
@@ -325,7 +396,10 @@ check() { # $1=kind $2=name $3=json $4=match
 }
 
 kind=""; name=""; json=""; match=""
-flush() { [ -n "$kind" ] && check "$kind" "$name" "$json" "$match"; kind=""; json=""; match=""; }
+flush() {
+  if [ -n "$kind" ]; then parsed=$((parsed+1)); check "$kind" "$name" "$json" "$match"; fi
+  kind=""; json=""; match=""
+}
 
 echo "🧪 $HOOK_NAME — controls${MUTATE:+  (MUTATED: hook deliberately blinded)}"
 echo
@@ -342,6 +416,17 @@ while IFS= read -r line || [ -n "$line" ]; do
   esac
 done < "$CASES"
 flush
+
+# Every case header in the file must have been run. The parser and this count
+# read the file independently: if they disagree, the report would describe a
+# suite that is not the one on disk.
+want="$(grep -cE '^[[:space:]]*(EXPECT|SILENT)[[:space:]]' "$CASES" 2>/dev/null)"
+if [ "$parsed" -ne "${want:-0}" ]; then
+  echo
+  echo "❌ parsed $parsed of ${want:-0} cases in $CASES — the file did not parse as written."
+  echo "   A harness that runs fewer cases than the file holds reports on cases it never saw."
+  exit 2
+fi
 
 echo
 if [ -n "$MUTATE" ]; then

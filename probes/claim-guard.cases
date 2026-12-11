@@ -50,3 +50,8 @@ SILENT Bash: commit message that mentions the claimed file
 
 SILENT Bash: git add of a claimed file (staging is not editing)
   {"tool_input":{"command":"git add docs/ARCHITECTURE.md"}}
+
+# Added in 0.8.0, after blind.mjs blinded the hook and the suite stayed green:
+# a write that names no claimed file must not raise the advisory.
+SILENT Bash: writing an unclaimed file
+  {"tool_input":{"command":"echo draft >> notes/todo.md"}}

@@ -1,8 +1,8 @@
 {
   "name": "negative-control",
   "displayName": "negative-control",
-  "version": "0.7.1",
-  "description": "Hooks that prove they can still see before you trust their silence.",
+  "version": "0.8.0",
+  "description": "Hooks that prove they can still see before you trust their silence — plus blind, spike and gate, which make any checker prove the same.",
   "author": {
     "name": "Volodymyr Kubiria",
     "url": "https://github.com/VolodymyrKubiria"
@@ -14,6 +14,9 @@
     "guardrails",
     "testing",
     "controls",
-    "claude-code"
+    "claude-code",
+    "mutation-testing",
+    "fact-checking",
+    "llm-evaluation"
   ]
 }

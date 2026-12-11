@@ -4,18 +4,22 @@
     "name": "Volodymyr Kubiria",
     "url": "https://github.com/VolodymyrKubiria"
   },
-  "description": "Hooks and audit scripts that carry paired positive/negative controls, and refuse to report until they have proven they can still see.",
+  "description": "Checkers that refuse to report until they have proven they can still see: Claude Code hooks with paired controls, mutation testing for any checker's own controls (blind), and planted errors that catch a rubber-stamping fact-checker (spike).",
   "plugins": [
     {
       "name": "negative-control",
       "source": ".",
-      "description": "Hooks that prove they can still see before you trust their silence.",
-      "version": "0.7.1",
+      "description": "Hooks that prove they can still see before you trust their silence — plus blind, spike and gate, which make any checker prove the same.",
+      "version": "0.8.0",
       "keywords": [
         "hooks",
         "guardrails",
         "testing",
-        "controls"
+        "controls",
+        "claude-code",
+        "mutation-testing",
+        "fact-checking",
+        "llm-evaluation"
       ]
     }
   ]
